@@ -1,5 +1,25 @@
 # Signal measurements and audit (in-sample, clean ETFs)
 
+## Summary: the five highest after-cost results
+
+Added 2026-11-24. Ranked by full-sample Sharpe net of financing, after costs, using the engine run where one
+exists and the paper book otherwise. Full sample, in-sample, 46 clean ETFs. Every figure is taken from the sections
+cited in the last column; conventions are in sections 2 and 3.
+
+| # | Strategy | Signal | Position | Source | Sharpe net of financing | Project formula | t | Excl. 2020 | Max drawdown | Section |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Loans vs HYG pairs (BKLN, SRLN) | Trailing 120-day z-score of log(loan hazard / HYG hazard), hazard = g-spread / (1 - recovery), recovery 0.80 loans, 0.40 HY | clip(z, -3, 3) / 3 in the loan fund, opposite in HYG, both rates-hedged | Engine, 1 to 120 day holds, data duration | 0.32 to 0.49 | 0.32 to 0.49 | 0.8 to 1.3 | 0.41 to 0.55 | 2.6% to 7.4% | 8.1 |
+| 2 | Hazard raw edge, IG | Market g-spread minus a three-term Nelson-Siegel curve fitted across the 13 IG funds | Rank-weighted, long above the curve and short below, rates-hedged | Paper book, 20-day hold | 0.38 | n/a | 1.0 | 0.34 | not measured | 5 |
+| 3 | IG spread carry + roll-down | (Carry + duration x spread-curve slope) per year of duration, 13 IG funds | Long short-maturity IG (SPSB, IGSB, SCHJ, VCSH), short long-maturity IG (VCLT, SPLB, LQD, IGLB), about $19MM short SHY as hedge | Engine, 20 to 90 day holds | 0.33 to 0.34 | 0.21 to 0.22 | 0.9 | 0.68 | 17.4% to 17.9% | 8.3 |
+| 4 | Hazard edge deviation z, IG | The curve residual of row 2 as a z-score against the fund's own trailing 120-day mean | Rank-weighted on the z-score, rates-hedged | Paper book, 20-day hold | 0.23 | n/a | 0.6 | 0.32 | not measured | 5 |
+| 5 | Hazard raw edge, HY | Market g-spread minus a two-term Nelson-Siegel curve fitted across six HY funds | Long SJNK and SPHY on 99% of days, short SHYG and HYG on nearly all days, rates-hedged | Engine, 60-day hold | 0.22 | 0.21 | 0.6 | 0.20 | 14.1% | 8.2 |
+
+- Engine rows include the 3% volume cap and $10MM capital. Paper-book rows (2 and 4) have no volume cap, so they
+  are not on the same footing as the engine rows.
+- Row 1 uses the data duration for the loan funds (about 3.6). With a duration of 0.25 the range is 0.25 to 0.41.
+- No row reaches t = 2 after costs. The standard error of a Sharpe on this sample is about 0.39 (section 3).
+- About 25 signal variants were measured at 3 horizons (section 3); this table shows the five highest of them.
+
 Written 2026-11-16 on branch `data-quality-and-research`. Sample: 2020-01-02 to 2026-10-23, the full supplied
 sample, so every number here is in-sample. Nothing in this document is a final strategy result. It records what
 was measured, under which assumptions, and what the checks on those measurements found.
