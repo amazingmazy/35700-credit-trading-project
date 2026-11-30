@@ -16,6 +16,17 @@ NOTE on point-in-time: the exclusion list is derived from the full sample. It is
 filter on the supplied corporate-action records, not a selection on performance. It is stated as an
 assumption in the README and DEVIATIONS.md.
 
+Trading-universe screen (branch universe-40-filter; see docs/universe.md and DEVIATIONS_UNIVERSE.md).
+Instructor guidance (Nov 30): do not impute missing data; filter the trading universe to ETFs with enough
+volume and complete data for the fields the strategy uses, and state the thresholds. On top of the
+corporate-action rule, an ETF must also have:
+  data to the end   : close and 3PM price within END_TOLERANCE_DAYS of the last sample date
+                      (an ETF whose data stops, e.g. a delisting, is excluded rather than unwound);
+  liquidity         : median daily dollar volume (close x volume over the ETF's life) >= MIN_DOLLAR_VOLUME;
+  price coverage    : close, volume > 0 and 3PM price on >= MIN_PRICE_COVERAGE of days since listing;
+  analytics coverage: yield, duration and dv01 on >= MIN_ANALYTICS_COVERAGE of days since listing.
+On the supplied data the corporate-action rule leaves 46 ETFs and the full screen leaves 40.
+
 Rules (all data-driven, no hard-coded dates or tickers):
   gap month        : fewer than CASH_GAP_RATIO times as many ETFs have a cash record as in the same
                      month one year earlier, and the shortfall is at least MIN_SHORTFALL_FRACTION of the
@@ -41,6 +52,15 @@ YIELD_BOUNDS = (-5.0, 40.0)
 DURATION_BOUNDS = (0.0, 40.0)
 MAX_ABS_SPREAD_BP = 3000.0
 ANALYTIC_FIELDS = ("duration", "dv01", "yield", "spread", "ispread", "gspread", "avgttm", "avgcpn")
+
+# Trading-universe screen (universe_rule="screened")
+UNIVERSE_RULES = ("screened", "corp_actions", "none")
+MIN_DOLLAR_VOLUME = 5e6          # $ per day; at the 3% participation cap = $150k/day tradable
+MIN_PRICE_COVERAGE = 0.99        # close, volume > 0, 3PM price
+MIN_ANALYTICS_COVERAGE = 0.95    # fields the strategies read for sizing and hedging
+SCREEN_ANALYTICS_FIELDS = ("yield", "duration", "dv01")
+END_TOLERANCE_DAYS = 5           # calendar days before the last sample date that still count as "to the end"
+SCREEN_CHECKS = ("complete_corp_actions", "data_to_end", "liquid", "price_data_complete", "analytics_complete")
 SPREAD_FIELDS = ("spread", "ispread", "gspread")
 
 
@@ -103,6 +123,53 @@ def unrecorded_splits(
     })
 
 
+# --------------------------------------------------------------------------- universe screen
+def screen_universe(
+    close: pd.DataFrame,
+    volume: pd.DataFrame,
+    snap_price: pd.DataFrame,
+    analytics: dict[str, pd.DataFrame],
+    corp_action_excluded,
+) -> pd.DataFrame:
+    """One row per symbol: the metrics behind each screen check, pass/fail flags, and the first failed check.
+
+    Coverage is the share of days since the ETF's first valid close on which the field has a value. A field
+    absent from the data altogether is not checked (the synthetic test data has no yield field).
+    """
+    end = close.index[-1] - pd.Timedelta(days=END_TOLERANCE_DAYS)
+    bad_ca = set(corp_action_excluded)
+    live_all = close.notna().cumsum() > 0
+    rows = {}
+    for s in close.columns:
+        live = live_all[s]
+        n = int(live.sum())
+
+        def cov(panel: pd.DataFrame) -> float:
+            return float(panel[s][live].notna().mean()) if n else 0.0
+
+        last_close, last_px = close[s].last_valid_index(), snap_price[s].last_valid_index()
+        row = {
+            "complete_corp_actions": s not in bad_ca,
+            "data_to_end": bool(last_close is not None and last_px is not None and last_close >= end and last_px >= end),
+            "median_dollar_volume": float((close[s] * volume[s]).median()),
+            "cov_close": cov(close),
+            "cov_volume": float((volume[s][live] > 0).mean()) if n else 0.0,
+            "cov_3pm": cov(snap_price),
+        }
+        present = []
+        for f in SCREEN_ANALYTICS_FIELDS:
+            row[f"cov_{f}"] = cov(analytics[f]) if f in analytics else np.nan
+            if f in analytics:
+                present.append(row[f"cov_{f}"])
+        row["liquid"] = row["median_dollar_volume"] >= MIN_DOLLAR_VOLUME
+        row["price_data_complete"] = min(row["cov_close"], row["cov_volume"], row["cov_3pm"]) >= MIN_PRICE_COVERAGE
+        row["analytics_complete"] = (min(present) if present else 1.0) >= MIN_ANALYTICS_COVERAGE
+        row["tradable"] = all(row[c] for c in SCREEN_CHECKS)
+        row["excluded_by"] = next((c for c in SCREEN_CHECKS if not row[c]), "")
+        rows[s] = row
+    return pd.DataFrame(rows).T
+
+
 # --------------------------------------------------------------------------- report
 @dataclass(frozen=True)
 class DataQualityReport:
@@ -110,7 +177,10 @@ class DataQualityReport:
     gap_months: pd.PeriodIndex
     missing_dividends: pd.DataFrame  # bool, gap months x symbols
     unrecorded_splits: pd.DataFrame  # long: date, symbol, price_ratio
-    excluded: pd.Index = field(default_factory=lambda: pd.Index([]))
+    excluded: pd.Index = field(default_factory=lambda: pd.Index([]))  # final exclusion list under `rule`
+    excluded_corp_actions: pd.Index = field(default_factory=lambda: pd.Index([]))  # corporate-action rule only
+    screen: pd.DataFrame | None = None  # per-symbol screen table (only when rule == "screened")
+    rule: str = "corp_actions"
 
     @property
     def clean(self) -> pd.Index:
@@ -122,10 +192,17 @@ class DataQualityReport:
 
     def summary(self) -> dict:
         n_missing = self.missing_dividends.sum(axis=0)
+        by_check = {}
+        if self.screen is not None:
+            counts = self.screen["excluded_by"].replace("", "tradable").value_counts()
+            by_check = {str(k): int(v) for k, v in counts.items()}
         return {
+            "universe_rule": self.rule,
             "n_symbols": int(len(self.symbols)),
             "n_clean": int(len(self.clean)),
             "n_excluded": int(len(self.excluded)),
+            "n_excluded_corp_actions": int(len(self.excluded_corp_actions)),
+            "excluded_by_check": by_check,
             "gap_months": [str(m) for m in self.gap_months],
             "n_symbols_missing_dividends": int((n_missing > 0).sum()),
             "missing_by_month": {str(m): int(v) for m, v in self.missing_dividends.sum(axis=1).items()},
@@ -136,15 +213,42 @@ class DataQualityReport:
         }
 
 
-def assess(cash_dividend: pd.DataFrame, close: pd.DataFrame, split_ratio: pd.DataFrame) -> DataQualityReport:
-    """Run both checks and build the exclusion list (symbols with a missing dividend or an unrecorded split)."""
+def assess(
+    cash_dividend: pd.DataFrame,
+    close: pd.DataFrame,
+    split_ratio: pd.DataFrame,
+    *,
+    rule: str = "corp_actions",
+    volume: pd.DataFrame | None = None,
+    snap_price: pd.DataFrame | None = None,
+    analytics: dict[str, pd.DataFrame] | None = None,
+) -> DataQualityReport:
+    """Build the exclusion list.
+
+    rule="corp_actions": symbols with a missing dividend or an unrecorded split (46 ETFs remain).
+    rule="screened"    : also the trading-universe screen; needs volume and snap_price (40 ETFs remain).
+    rule="none"        : nothing excluded; the corporate-action checks are still reported.
+    """
+    if rule not in UNIVERSE_RULES:
+        raise ValueError(f"unknown universe rule {rule!r}; use one of {UNIVERSE_RULES}")
     symbols = close.columns
     payers = monthly_payers(cash_dividend)
     gaps = gap_months(payers)
     missing = missing_dividend_months(payers, gaps)
     splits = unrecorded_splits(close, split_ratio)
     bad = missing.any(axis=0).reindex(symbols, fill_value=False).to_numpy() | symbols.isin(splits["symbol"])
-    return DataQualityReport(symbols, gaps, missing, splits, symbols[bad])
+    corp = symbols[bad]
+    screen = None
+    if rule == "screened":
+        if volume is None or snap_price is None:
+            raise ValueError('rule="screened" needs volume and snap_price')
+        screen = screen_universe(close, volume, snap_price, analytics or {}, corp)
+        excluded = symbols[~screen["tradable"].reindex(symbols).astype(bool).to_numpy()]
+    elif rule == "corp_actions":
+        excluded = corp
+    else:
+        excluded = symbols[:0]
+    return DataQualityReport(symbols, gaps, missing, splits, excluded, corp, screen, rule)
 
 
 def reconcile_distributions(cash_dividend: pd.DataFrame, close: pd.DataFrame, yield_pct: pd.DataFrame) -> pd.DataFrame:

@@ -55,6 +55,11 @@ BBAG has no 3PM snapshot until 2023-02-01, so it could not be held on its split 
 
 ## 4. Treatment in this branch
 
+> **Update (branch `universe-40-filter`):** the instructor confirmed that missing data should not be imputed, and
+> that the trading universe should instead be filtered on volume and data completeness. A further screen now drops
+> six of the 46 ETFs below (EUHY, ISHG, SCHJ and EMHY for liquidity; FLOT and BND for missing analytics), leaving
+> **40**. See [`universe.md`](universe.md).
+
 ETFs with a missing month or an unrecorded split are excluded from trading for the whole sample
 (`clean_universe_only=True`, the default). The remaining 46 ETFs:
 

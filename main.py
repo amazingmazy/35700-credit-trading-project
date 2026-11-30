@@ -31,6 +31,9 @@ def parse_args(argv=None):
     p.add_argument("--benchmark", default="AGG", help="ticker for IR (use 'none' to skip)")
     p.add_argument("--list", action="store_true", help="list registered strategies")
     p.add_argument("--no-plot", action="store_true")
+    p.add_argument("--universe", default="screened", choices=["screened", "corp_actions", "none"],
+                   help="trading universe: screened = 40 ETFs (default, docs/universe.md); "
+                        "corp_actions = 46 ETFs with complete corporate-action records; none = all 213")
     return p.parse_args(argv)
 
 
@@ -42,7 +45,7 @@ def main(argv=None) -> dict:
         return {}
 
     config = BacktestConfig()
-    market = DataLoader(args.data).load(args.start, args.end)
+    market = DataLoader(args.data).load(args.start, args.end, universe_rule=args.universe)
     strategy = STRATEGY_REGISTRY[args.strategy]()
     result = Backtester(market, strategy, config).run()
 
@@ -59,8 +62,10 @@ def main(argv=None) -> dict:
               "returns to yields, check the return distribution and worst days, and check the data behind it.")
     quality = market.quality.summary() if market.quality is not None else None
     if quality is not None:
-        print(f"\nData quality: {quality['n_clean']} of {quality['n_symbols']} ETFs have complete corporate-action "
-              f"records; {quality['n_excluded']} are excluded (clean_universe_only={config.clean_universe_only}).")
+        print(f"\nTrading universe ({quality['universe_rule']}): {quality['n_clean']} of {quality['n_symbols']} ETFs; "
+              f"{quality['n_excluded_corp_actions']} lack complete corporate-action records"
+              + (f"; excluded by check: {quality['excluded_by_check']}" if quality["excluded_by_check"] else "")
+              + f" (clean_universe_only={config.clean_universe_only}).")
 
     out = Path(args.out) / result.strategy_name
     out.mkdir(parents=True, exist_ok=True)

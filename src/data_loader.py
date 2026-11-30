@@ -84,7 +84,10 @@ class MarketData:
         snap: pd.DataFrame,
         corp_actions: pd.DataFrame,
         symbology: pd.DataFrame,
+        universe_rule: str = "corp_actions",
     ) -> "MarketData":
+        """universe_rule: "corp_actions" (default here: the 46-ETF rule), "screened" (the 40-ETF trading
+        universe, the default of DataLoader.load) or "none". See src/data_quality.py and docs/universe.md."""
         universe = pd.Index(symbology["symbol"].unique())
         eod = eod[eod["symbol"].isin(universe)].drop_duplicates(["symbol", "date"], keep="last")
         snap = snap[snap["symbol"].isin(universe)].drop_duplicates(["symbol", "date"], keep="last")
@@ -133,11 +136,15 @@ class MarketData:
         total_return = (split_ratio * close + cash_div) / prev_close - 1.0
 
         sym = symbology[symbology["symbol"].isin(symbols)].reset_index(drop=True)
-        quality = assess(cash_div, close, split_ratio)
+        analytics = {f: eod_panels[f] for f in ("yield", "duration", "dv01") if f in eod_panels}
+        quality = assess(cash_div, close, split_ratio, rule=universe_rule, volume=eod_panels.get("volume"),
+                         snap_price=snap_panels["price"], analytics=analytics)
         if len(quality.excluded):
             logger.info(
-                "Data quality: %d of %d symbols have missing dividend records or an unrecorded split (gap months: %s)",
-                len(quality.excluded), len(symbols), [str(m) for m in quality.gap_months],
+                "Data quality (universe rule %r): %d of %d symbols excluded, %d of them for incomplete "
+                "corporate-action records (gap months: %s)",
+                universe_rule, len(quality.excluded), len(symbols), len(quality.excluded_corp_actions),
+                [str(m) for m in quality.gap_months],
             )
         return cls(dates, symbols, eod_panels, snap_panels, ca, split_ratio, cash_div, total_return, sym, quality)
 
@@ -257,9 +264,12 @@ class DataLoader:
             out[key] = pd.read_parquet(path)
         return out
 
-    def load(self, start=None, end=None) -> MarketData:
+    def load(self, start=None, end=None, universe_rule: str = "screened") -> MarketData:
+        """Load the supplied files. The trading universe is the 40-ETF screen by default (docs/universe.md);
+        pass universe_rule="corp_actions" for the 46-ETF rule or "none" for all 213 ETFs."""
         raw = self.read_raw()
-        md = MarketData.from_frames(raw["eod"], raw["snap"], raw["corp_actions"], raw["symbology"])
+        md = MarketData.from_frames(raw["eod"], raw["snap"], raw["corp_actions"], raw["symbology"],
+                                    universe_rule=universe_rule)
         if start is not None or end is not None:
             md = md.subset(start, end)
         logger.info("Loaded %d dates x %d symbols", len(md.dates), len(md.symbols))

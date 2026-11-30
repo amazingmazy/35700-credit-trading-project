@@ -33,6 +33,13 @@ This branch departs from the original scaffold in a few places; each one is list
 [`DEVIATIONS.md`](DEVIATIONS.md). The gaps in the supplied corporate-action file are described in
 [`docs/data_gap.md`](docs/data_gap.md).
 
+**Trading universe: 40 ETFs.** Every filter (corporate-action records, data to the end of the sample, median
+$ volume ≥ $5MM, price-data coverage ≥ 99%, yield/duration/DV01 coverage ≥ 95%), with its threshold and
+justification, is in [`docs/universe.md`](docs/universe.md); the code changes are in
+[`DEVIATIONS_UNIVERSE.md`](DEVIATIONS_UNIVERSE.md). `DataLoader("data").load()` uses it by default; run
+`python scripts/universe_report.py` to regenerate the numbers, or pass `--universe corp_actions` (46 ETFs) or
+`--universe none` (213) to `main.py` to compare.
+
 ## Adding a strategy
 
 ```python
@@ -89,7 +96,7 @@ BacktestResult ─► PerformanceAnalyzer (required metrics, IR vs AGG, costs/tu
 
 - **Calendar:** dates common to the EOD and 3PM files. This removes the 6 EOD-only bond holidays (Columbus Day and Veterans Day).
 - **Universe:** the 213 symbology ISINs. Strategies should filter point-in-time with `ctx.universe(min_history)`. 9 ETFs list during the sample and none delist.
-- **Data quality (`clean_universe_only=True` by default):** 167 ETFs have a missing dividend record (the file has almost no cash records for Dec 2024 – Jul 2025) or an unrecorded reverse split (BBAG, USFR). They are left out of `ctx.universe()` and any target in them is rejected, for the whole sample; 46 ETFs remain. This list is built from the full sample: it is a filter on the integrity of the supplied records, not a point-in-time filter. Set `clean_universe_only=False` for the original behaviour.
+- **Data quality (`clean_universe_only=True` by default):** 167 ETFs have a missing dividend record (the file has almost no cash records for Dec 2024 – Jul 2025) or an unrecorded reverse split (BBAG, USFR). They are left out of `ctx.universe()` and any target in them is rejected, for the whole sample; 46 ETFs remain. On top of that, the trading-universe screen (`DataLoader.load` default, [`docs/universe.md`](docs/universe.md)) drops 6 more for liquidity or missing analytics, leaving **40**. These lists are built from the full sample: they filter on the integrity and tradability of the data, not on performance, and are not point-in-time. Missing data is never imputed. Set `clean_universe_only=False` for the original behaviour.
 - **Corporate actions** are applied on `ex_date_adj`; an ex-date on a removed holiday rolls to the next trading day.
   - Income, Cap Gains, Special/Regular Cash and ROC are paid as cash per share held at the T-1 close (short positions pay them).
   - A stock split multiplies the share count by `dividend_amount`.
