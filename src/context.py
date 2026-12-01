@@ -74,6 +74,10 @@ class DecisionContext:
         return ca[ca["declared_date"] <= self.date].copy()
 
     # ---------------------------------------------------------------- helpers
+    def symbology(self) -> pd.DataFrame:
+        """Static reference data (ticker, name, ...) for the universe. Contains no market data."""
+        return self._market.symbology.copy()
+
     def symbol_for(self, ticker: str) -> str:
         """Ticker -> ISIN (static reference data)."""
         return self._market.symbol_for(ticker)

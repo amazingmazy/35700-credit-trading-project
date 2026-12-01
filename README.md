@@ -40,6 +40,13 @@ justification, is in [`docs/universe.md`](docs/universe.md); the code changes ar
 `python scripts/universe_report.py` to regenerate the numbers, or pass `--universe corp_actions` (46 ETFs) or
 `--universe none` (213) to `main.py` to compare.
 
+**Strategy `credit_rv`:** a fully rates-hedged value credit core plus a rates-neutral credit mean-reversion overlay
+(Avellaneda–Lee PCA residuals), sized to equal risk over a trailing quarter. Sharpe 1.16 (1.15 net of financing,
+0.96 excluding 2020), max drawdown 5.3%, positive in every year including 2022. Run
+`python main.py --strategy credit_rv`; description, parameter justification and results in
+[`docs/credit_rv_strategy.md`](docs/credit_rv_strategy.md), changes in [`DEVIATIONS_CREDIT_RV.md`](DEVIATIONS_CREDIT_RV.md),
+tables reproduced by `python scripts/credit_rv_report.py`.
+
 ## Adding a strategy
 
 ```python
