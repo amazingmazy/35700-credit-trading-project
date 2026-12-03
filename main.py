@@ -19,6 +19,7 @@ from src.performance import PerformanceAnalyzer
 from src.plotting import plot_result
 from src.signal_analysis import SignalAnalyzer
 from src.strategies import STRATEGY_REGISTRY
+from src.universe import screen
 
 
 def parse_args(argv=None):
@@ -31,6 +32,8 @@ def parse_args(argv=None):
     p.add_argument("--benchmark", default="AGG", help="ticker for IR (use 'none' to skip)")
     p.add_argument("--list", action="store_true", help="list registered strategies")
     p.add_argument("--no-plot", action="store_true")
+    p.add_argument("--all-etfs", action="store_true",
+                   help="trade all 213 symbology ETFs instead of the screened universe (src/universe.py)")
     return p.parse_args(argv)
 
 
@@ -41,8 +44,12 @@ def main(argv=None) -> dict:
         print("\n".join(sorted(STRATEGY_REGISTRY)))
         return {}
 
-    config = BacktestConfig()
     market = DataLoader(args.data).load(args.start, args.end)
+    # Trading universe: symbology ETFs with complete corporate-action records, data to the end of the sample,
+    # median $ volume >= $5MM and complete price/analytics fields (src/universe.py). Missing data is not imputed.
+    universe = screen(market)
+    blocked = frozenset() if args.all_etfs else frozenset(universe.index[~universe["tradable"].astype(bool)])
+    config = BacktestConfig(blocked_symbols=blocked)
     strategy = STRATEGY_REGISTRY[args.strategy]()
     result = Backtester(market, strategy, config).run()
 
@@ -51,11 +58,13 @@ def main(argv=None) -> dict:
         bench = market.total_return[market.symbol_for(args.benchmark)].fillna(0.0)
     metrics = PerformanceAnalyzer(config).summary(result, bench)
 
-    print(f"\n=== {result.strategy_name} ({market.dates[0].date()} -> {market.dates[-1].date()}) ===")
+    print(f"\n=== {result.strategy_name} ({market.dates[0].date()} -> {market.dates[-1].date()}) "
+          f"[universe: {len(market.symbols) - len(blocked)} of {len(market.symbols)} ETFs] ===")
     print(PerformanceAnalyzer.format_summary(metrics))
 
     out = Path(args.out) / result.strategy_name
     out.mkdir(parents=True, exist_ok=True)
+    universe.to_csv(out / "universe.csv")
     result.daily.to_csv(out / "daily.csv")
     result.positions.loc[:, (result.positions != 0).any()].to_csv(out / "positions.csv")
     if not result.orders.empty:

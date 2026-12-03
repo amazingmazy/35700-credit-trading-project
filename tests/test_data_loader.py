@@ -89,6 +89,72 @@ class TestCorporateActions:
         assert m2.total_return["B"].iloc[i] == pytest.approx(0.0)
 
 
+class TestInferredSplits:
+    """Splits missing from the corp-action file are inferred from the raw close."""
+
+    @staticmethod
+    def _jump(sym, d, factor, revert=False):
+        p = base_prices()
+        k = list(ALL_DATES).index(d)
+        p[sym] = p[sym].copy()
+        if revert:
+            p[sym][k] *= factor          # one-day bad print
+        else:
+            p[sym][k:] *= factor
+        return p
+
+    @pytest.mark.parametrize("factor, ratio", [(2.0, 0.5), (0.5, 2.0), (1 / 3, 3.0), (10.0, 0.1)])
+    def test_unrecorded_split_inferred(self, factor, ratio):
+        d = TRADING_DATES[4]
+        m = make_market(prices=self._jump("B", d, factor))
+        assert m.split_ratio.loc[d, "B"] == pytest.approx(ratio)
+        assert m.total_return.loc[d, "B"] == pytest.approx(0.0)
+        inf = m.corp_actions[m.corp_actions["inferred"]]
+        assert list(zip(inf["symbol"], inf["trade_date"])) == [("B", d)]
+        assert (m.split_ratio.drop(index=d) == 1.0).all().all()
+
+    def test_recorded_split_not_double_counted(self):
+        d = TRADING_DATES[4]
+        m = make_market(prices=self._jump("B", d, 0.5), corp_rows=[corp_event("B", d, 2.0, "Stock Split")])
+        assert m.split_ratio.loc[d, "B"] == 2.0
+        assert not m.corp_actions["inferred"].any()
+
+    def test_large_real_move_not_inferred(self):
+        m = make_market(prices=self._jump("B", TRADING_DATES[4], 0.82))   # March-2020-sized drop
+        assert (m.split_ratio == 1.0).all().all()
+
+    def test_bad_close_print_not_inferred(self):
+        # close doubles for one day but the same-day 3PM price does not -> bad print, not a split
+        d = TRADING_DATES[4]
+        eod, snap, corp, sym = make_frames()
+        eod.loc[(eod.symbol == "B") & (eod.date == d), "close"] *= 2
+        m = MarketData.from_frames(eod, snap, corp, sym)
+        assert (m.split_ratio == 1.0).all().all()
+
+    def test_reversal_of_a_jump_not_inferred(self):
+        # if a spike is (wrongly) taken as a split, its reversal the next day is not a second one
+        m = make_market(prices=self._jump("B", TRADING_DATES[4], 2.0, revert=True))
+        assert (m.split_ratio != 1.0).sum().sum() <= 1
+
+    def test_inference_is_causal(self):
+        # garbage after day t must not change anything the loader reports for days <= t
+        d = TRADING_DATES[4]
+        full = make_market(prices=self._jump("B", d, 0.5))
+        eod, snap, corp, sym = make_frames(prices=self._jump("B", d, 0.5))
+        later = eod["date"] > d
+        eod.loc[later, "close"] = np.random.default_rng(0).uniform(1, 500, later.sum())
+        cut = MarketData.from_frames(eod, snap, corp, sym)
+        upto = full.dates[full.dates <= d]
+        pd.testing.assert_frame_equal(full.split_ratio.loc[upto], cut.split_ratio.loc[upto])
+        pd.testing.assert_frame_equal(full.total_return.loc[upto], cut.total_return.loc[upto])
+
+    def test_inference_can_be_disabled(self):
+        d = TRADING_DATES[4]
+        m = MarketData.from_frames(*make_frames(prices=self._jump("B", d, 2.0)), infer_splits=False)
+        assert m.split_ratio.loc[d, "B"] == 1.0
+        assert m.total_return.loc[d, "B"] == pytest.approx(1.0)
+
+
 class TestRiskFieldCleaning:
     def test_absurd_duration_and_negative_dv01_set_nan(self):
         eod, snap, corp, sym = make_frames()

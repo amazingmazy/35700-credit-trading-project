@@ -1,0 +1,22 @@
+21 runs on 11 workers
+done band_20 in 149s
+done volband_k-1 in 150s
+done cal_monthly in 152s
+done band_5 in 152s
+done volband_k+0.5 in 153s
+done cal_weekly in 154s
+done band_10 (current) in 155s
+done volband_k-0.5 in 155s
+done band_2.5 in 162s
+done band_0 in 162s
+done volband_k+1 in 152s
+done volband5_k-1 in 149s
+done volcal_k+1 (faster in high vol) in 147s
+done edge_10 (trade to half-band) in 146s
+done volband5_k+1 in 149s
+done volcal_k-1 (slower in high vol) in 148s
+done edge_5 (trade to half-band) in 148s
+done partial_a0.25 (G-P) in 155s
+done partial_a0.5 (G-P) in 154s
+done teband_0.5% in 148s
+done teband_1% in 149s

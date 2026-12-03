@@ -62,6 +62,13 @@ class TestRealDataSmoke:
         d = market.split_ratio[pref].idxmax()
         assert abs(market.total_return.loc[d, pref]) < 0.05
 
+    def test_missing_reverse_splits_inferred(self, market):
+        ca = market.corp_actions
+        inferred = {(market.ticker_for(s), d.strftime("%Y-%m-%d")) for s, d in zip(ca.loc[ca.inferred, "symbol"],
+                                                                                     ca.loc[ca.inferred, "trade_date"])}
+        assert inferred == {("BBAG", "2021-04-12"), ("USFR", "2022-03-24")}
+        assert market.total_return.abs().max().max() < 0.25   # no unadjusted share-count jumps remain
+
     def test_equal_weight_full_run_invariants(self, market):
         r = Backtester(market, EqualWeightLong(), BacktestConfig(), record_orders=False).run()
         d = r.daily

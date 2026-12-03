@@ -5,7 +5,7 @@ import pytest
 
 from src.backtester import Backtester
 from src.config import BacktestConfig
-from src.strategies import STRATEGY_REGISTRY, BuyAndHold, EqualWeightLong, MomentumLongShort, NoTrade
+from src.strategies import STRATEGY_REGISTRY, BuyAndHold, EqualWeightLong, LiquidBasketHold, MomentumLongShort, NoTrade
 from src.strategies.base import Strategy, register
 from src.data_loader import MarketData
 from tests.conftest import (ALL_DATES, TRADING_DATES, FixedTargets, base_prices, corp_event, make_frames, make_market,
@@ -122,7 +122,8 @@ class TestCorporateActionsInPnL:
         ex = TRADING_DATES[5]
         p = base_prices()
         p["B"][list(ALL_DATES).index(ex):] = 25.0
-        m = make_market(prices=p)  # no corp action row -> raw price drop shows up as a loss
+        # no corp action row and inference off -> raw price drop shows up as a loss
+        m = MarketData.from_frames(*make_frames(prices=p), infer_splits=False)
         r = run(m, FixedTargets({"B": 1000}, hold_after_first=True))
         assert r.daily.loc[ex, "pnl"] == pytest.approx(-25_000)
 
@@ -191,6 +192,18 @@ class TestStrategyPlumbing:
         m.snap["price"].loc[TRADING_DATES[0], "A"] = np.nan
         r = run(m, BuyAndHold("A", notional=10_000))
         assert r.positions["A"].iloc[0] == 0 and r.positions["A"].iloc[1] > 0
+
+    def test_liquid_basket_hold_picks_top_dollar_volume_and_holds(self, market):
+        # equal share volume, so $ volume ranks by price: A (~100) > B (50) > C (~20)
+        strat = LiquidBasketHold(n=2, notional=100_000, adv_days=3, warmup=3)
+        r = run(market, strat)
+        assert sorted(strat.members) == ["A", "B"]
+        held = r.positions.iloc[3:]
+        assert (held["C"] == 0).all() and (held[["A", "B"]] > 0).all().all()
+        assert (held.nunique() == 1).all()                       # bought once, then held
+        assert (r.positions.iloc[:3] == 0).all().all()           # nothing during warm-up
+        px = market.snap["price"].iloc[3]
+        assert 0 <= 50_000 - held["A"].iloc[0] * px["A"] < px["A"]   # whole shares, truncated
 
     def test_momentum_signals_recorded(self, market):
         r = run(market, MomentumLongShort(lookback=3, min_history=3))

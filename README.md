@@ -25,6 +25,19 @@ coverage run --source=src -m pytest && coverage report -m
 Outputs per run: `daily.csv` (PnL, dividends, costs, equity, GMV, DV01, turnover…), `positions.csv`,
 `orders.csv`, `metrics.json`, `signal_ic.csv` (if the strategy defines `signal`), `report.png`.
 
+## Strategies
+
+| Name | What it does |
+|---|---|
+| `residual_reversion` | Avellaneda–Lee factor-residual mean reversion: rolling PCA factors, OU s-scores, factor- and DV01-neutral hedge. Report: [reports/residual_reversion.md](reports/residual_reversion.md). |
+| `insample_max` | **Final submission.** In-sample-Sharpe-optimized: value credit core (25% of DV01 kept) + 1- and 2-factor residual-reversion overlays at tangency weights. Sharpe 1.33 with missing 2025 distributions imputed (`--impute-dividends`); 1.40 on the file as supplied; 1.19 on the 46-ETF clean universe (`--clean-universe`). Reports: [reports/insample_optimization.md](reports/insample_optimization.md), [reports/universe_and_dividends.md](reports/universe_and_dividends.md). |
+| `credit_core_dial` | Value-tilted credit ETF core + duration dial (trend/carry/value hedge ratio) + residual-reversion overlay. Report: [reports/credit_core_dial.md](reports/credit_core_dial.md). |
+| `value_credit_core` | The core on its own: monthly, spread-per-unit-of-credit-risk tilt, unhedged. |
+| `liquid_buy_hold` | Benchmark: buy-and-hold of the N most liquid ETFs, chosen point-in-time. |
+| `equal_weight_long`, `momentum_ls`, `buy_and_hold`, `no_trade` | Baselines used to validate the engine. |
+
+`tests/test_lookahead.py` audits for look-ahead end to end. It rebuilds the data from the raw files with the day-T close and all later data scrambled, then checks that no decision up to T changes.
+
 ## Adding a strategy
 
 ```python
@@ -84,6 +97,7 @@ BacktestResult ─► PerformanceAnalyzer (required metrics, IR vs AGG, costs/tu
 - **Corporate actions** are applied on `ex_date_adj`; an ex-date on a removed holiday rolls to the next trading day.
   - Income, Cap Gains, Special/Regular Cash and ROC are paid as cash per share held at the T-1 close (short positions pay them).
   - A stock split multiplies the share count by `dividend_amount`.
+  - **Missing splits are inferred.** The supplied file leaves out the 1-for-2 reverse splits in BBAG (2021-04-12) and USFR (2022-03-24). The loader adds a `Stock Split` row (`inferred=True`) on any day where the close/prev-close ratio is within 2% of k or 1/k (k = 2..10), the price was steady the day before, the same-day 3PM price (when there is one) shows the same jump, and the file records no split that day. The rule only uses data up to the split day, so it never revises history using later prices. Each inferred split is logged as a warning. Turn this off with `DataLoader.load(infer_splits=False)`.
   - Omitted, Cancelled and Discontinued are ignored. Exact duplicate rows are dropped.
 - **Prices** are raw closes. Missing closes are marked at the last valid close, and no trade can happen without a close.
 - **Execution:** whole shares (truncated toward zero). Fill = sign × min(|order|, floor(0.03 × volume_T)). Zero or NaN volume → no fill. Unfilled remainder is cancelled, and the strategy re-targets the next day.

@@ -40,6 +40,34 @@ class BuyAndHold(Strategy):
         return None
 
 
+@register("liquid_buy_hold")
+class LiquidBasketHold(Strategy):
+    """Benchmark: on the first trading day, buy equal $ of the n most liquid ETFs, then hold the shares.
+
+    Liquidity = median $ volume over the trailing adv_days (EOD rows <= T-1), chosen point-in-time
+    on the buy date. The share target is fixed after day 1, and is re-sent until filled.
+    """
+
+    def __init__(self, n: int = 10, notional: float = 10_000_000.0, adv_days: int = 60, warmup: int = 0):
+        self.n = n
+        self.notional = notional
+        self.adv_days = adv_days
+        self.warmup = warmup
+        self._target: pd.Series | None = None
+        self.members: list[str] = []
+
+    def generate_targets(self, ctx: DecisionContext) -> pd.Series:
+        if self._target is None:
+            uni = ctx.universe(self.adv_days)
+            if len(uni) == 0:
+                return pd.Series(0.0, index=ctx.symbols)
+            adv = (ctx.history("close", self.adv_days) * ctx.history("volume", self.adv_days)).median()
+            pick = adv.reindex(uni).nlargest(self.n).index
+            self.members = list(pick)
+            self._target = (self.notional / len(pick) / ctx.price[pick]).reindex(ctx.symbols).fillna(0.0)
+        return self._target
+
+
 @register("equal_weight_long")
 class EqualWeightLong(WeightStrategy):
     """Equal $ weight across the point-in-time universe, sized to config.gmv_target."""

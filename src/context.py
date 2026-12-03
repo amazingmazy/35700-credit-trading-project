@@ -74,6 +74,10 @@ class DecisionContext:
         return ca[ca["declared_date"] <= self.date].copy()
 
     # ---------------------------------------------------------------- helpers
+    def symbology(self) -> pd.DataFrame:
+        """Static reference data (ticker, name, ...) for the universe. Contains no market data."""
+        return self._market.symbology.copy()
+
     def symbol_for(self, ticker: str) -> str:
         """Ticker -> ISIN (static reference data)."""
         return self._market.symbol_for(ticker)
@@ -87,6 +91,8 @@ class DecisionContext:
         """Point-in-time universe: >= min_history EOD closes through T-1 and a valid 3PM price."""
         counts = self._market.history_count(self._i)
         ok = (counts >= min_history) & self.tradable().to_numpy()
+        if self.config.blocked_symbols:
+            ok &= ~self.symbols.isin(self.config.blocked_symbols)
         return self.symbols[ok]
 
     def weights_to_shares(self, weights: pd.Series, gross: float | None = None) -> pd.Series:

@@ -52,6 +52,9 @@ class RiskManager:
         q = positions.to_numpy(dtype=float)
         p = price.reindex(positions.index).to_numpy(dtype=float)
 
+        if cfg.blocked_symbols:                                   # restricted universe: never held
+            t[positions.index.isin(cfg.blocked_symbols)] = 0.0
+
         tradable = np.isfinite(p) & (p > 0)
         rejected_mask = ~tradable & (t != q)
         t[~tradable] = q[~tradable]

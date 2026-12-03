@@ -28,6 +28,10 @@ class BacktestConfig:
     cost_per_share: float = 0.0035  # charged on every share actually traded
     whole_shares: bool = True  # targets/orders are truncated toward zero
 
+    # Universe restriction: symbols that may never be held (left out of ctx.universe(), targets forced to 0).
+    # Used to reproduce the 46-fund "clean" universe (src/dividend_gaps.exclusion_list).
+    blocked_symbols: frozenset = frozenset()
+
     # Reporting
     periods_per_year: int = 252
     risk_free_rate: float = 0.0

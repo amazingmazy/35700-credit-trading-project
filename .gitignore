@@ -228,3 +228,7 @@ data/
 *.parquet
 Credit ETF *.ipynb
 results/
+
+# Large regenerable/binary outputs kept out of the repo
+reports/team_combination/vol_rebalancing/runs/*.pkl
+strategy_slides.pptx

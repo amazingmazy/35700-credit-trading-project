@@ -8,6 +8,14 @@ Data-preparation decisions (also documented in README):
     distributions are paid to holders, on ex_date_adj (mapped to the next trading date
     if it falls on a removed holiday).
   * Corporate action types map to CASH (paid per share), SPLIT (share ratio) or IGNORED.
+  * Splits missing from the corp-action file are inferred from the raw close: a day whose
+    close/prev-close ratio is within SPLIT_TOL of k or 1/k (k = 2..10), whose price was steady
+    the day before, whose same-day 3PM price (if any) shows the same jump, and with no split
+    recorded that day, gets a synthetic "Stock Split" row (inferred=True, declared_date = ex date).
+    The test is causal: it uses only data up to and including the split day, so it never
+    rewrites history using later prices.
+    Bond ETFs never move 50% in a day, so this only catches real share-count changes
+    (e.g. the BBAG and USFR 1-for-2 reverse splits that the supplied file omits).
   * Risk fields (duration, dv01) with impossible values are set to NaN.
   * 3PM decision price = 3PM `last`, falling back to the 3PM bid/ask mid.
 """
@@ -39,6 +47,10 @@ SPLIT_TYPES = frozenset({"Stock Split"})
 
 MAX_VALID_DURATION = 50.0
 
+SPLIT_FACTORS = tuple(range(2, 11))   # candidate k for k-for-1 and 1-for-k splits
+SPLIT_TOL = 0.02                       # |ratio * dividend_amount - 1| tolerance for inference
+SPLIT_HOLD_TOL = 0.10                  # the prior day's move must stay within this to count as a split
+
 
 def classify_corp_action(dividend_type: str) -> str:
     if dividend_type in CASH_TYPES:
@@ -54,7 +66,8 @@ class MarketData:
 
     eod[field]  : DataFrame (dates x symbols), EOD values observed at the close of each date.
     snap[field] : DataFrame (dates x symbols), 3PM snapshot (last, bid, ask, mid, price).
-    corp_actions: long DataFrame of events with `kind` and `trade_date` (effective trading date).
+    corp_actions: long DataFrame of events with `kind`, `trade_date` (effective trading date) and
+                  `inferred` (True for splits detected from prices rather than supplied).
     split_ratio : DataFrame (dates x symbols), share multiplier effective at the start of each date (1 = none).
     cash_dividend: DataFrame (dates x symbols), cash per share paid to holders at the prior close.
     total_return: DataFrame (dates x symbols), close-to-close total return incl. splits & dividends.
@@ -78,6 +91,8 @@ class MarketData:
         snap: pd.DataFrame,
         corp_actions: pd.DataFrame,
         symbology: pd.DataFrame,
+        infer_splits: bool = True,
+        impute_dividends: bool = False,
     ) -> "MarketData":
         universe = pd.Index(symbology["symbol"].unique())
         eod = eod[eod["symbol"].isin(universe)].drop_duplicates(["symbol", "date"], keep="last")
@@ -119,8 +134,28 @@ class MarketData:
             price = price.fillna(mid)
         snap_panels["price"] = price
 
+        corp_actions = corp_actions.assign(inferred=False)
         ca, split_ratio, cash_div = _build_corp_actions(corp_actions, dates, symbols)
         close = eod_panels["close"]
+        if infer_splits:
+            extra = _infer_missing_splits(close, split_ratio, snap_panels["price"])
+            if not extra.empty:
+                for r in extra.itertuples():
+                    logger.warning("Inferred unrecorded split: %s on %s, ratio %g",
+                                   r.symbol, r.ex_date_adj.date(), r.dividend_amount)
+                extra = extra[corp_actions.columns]
+                corp_actions = (extra if corp_actions.empty
+                                else pd.concat([corp_actions, extra], ignore_index=True))
+                ca, split_ratio, cash_div = _build_corp_actions(corp_actions, dates, symbols)
+        if impute_dividends:
+            from src.dividend_gaps import gap_months, impute_distributions, monthly_payers
+            gaps = gap_months(monthly_payers(cash_div))
+            extra = impute_distributions(ca, dates, gaps)
+            if not extra.empty:
+                logger.warning("Imputed %d missing distributions for %d funds in gap months %s",
+                               len(extra), extra["symbol"].nunique(), [str(g) for g in gaps])
+                corp_actions = pd.concat([corp_actions, extra[corp_actions.columns]], ignore_index=True)
+                ca, split_ratio, cash_div = _build_corp_actions(corp_actions, dates, symbols)
         prev_close = close.shift(1)
         total_return = (split_ratio * (close + cash_div)) / prev_close - 1.0
 
@@ -185,6 +220,36 @@ def _clean_risk_fields(p: dict[str, pd.DataFrame]) -> None:
             p["dv01"] = p["dv01"].mask(p["dv01"] > p["close"] * MAX_VALID_DURATION / 100)
 
 
+def _infer_missing_splits(close: pd.DataFrame, split_ratio: pd.DataFrame,
+                          snap_price: pd.DataFrame) -> pd.DataFrame:
+    """Corp-action rows for share-count changes visible in the close but absent from the file.
+
+    dividend_amount follows the file's convention: new shares per old share
+    (2.0 = 2-for-1 split, 0.5 = 1-for-2 reverse split).
+
+    Causal: day t is judged on closes t-2..t and the 3PM price on t only (no later data).
+    """
+    prev = close.shift(1)
+    jump = (close / prev).where(split_ratio == 1.0)      # a split recorded in the file always wins
+    snap_jump = snap_price / prev
+    # The old level must have held the day before, so the reversal of an earlier jump is not a split.
+    before = (prev / close.shift(2) - 1).abs()
+    steady = (before <= SPLIT_HOLD_TOL) | before.isna()
+    rows = []
+    for k in SPLIT_FACTORS:
+        for amount in (float(k), 1.0 / k):
+            # The same-day 3PM price must show the same jump, so a bad closing print is not a split.
+            snap_ok = ((snap_jump * amount - 1).abs() <= SPLIT_TOL) | snap_jump.isna()
+            hit = ((jump * amount - 1).abs() <= SPLIT_TOL) & steady & snap_ok
+            for d, sym in hit.stack().loc[lambda x: x].index:
+                rows.append({"symbol": sym, "declared_date": d, "ex_date": d, "record_date": d,
+                             "payable_date": d, "dividend_amount": amount, "dividend_frequency": "Inferred",
+                             "dividend_type": "Stock Split", "ex_date_adj": d, "inferred": True})
+    return pd.DataFrame(rows, columns=["symbol", "declared_date", "ex_date", "record_date", "payable_date",
+                                       "dividend_amount", "dividend_frequency", "dividend_type",
+                                       "ex_date_adj", "inferred"])
+
+
 def _build_corp_actions(ca: pd.DataFrame, dates: pd.DatetimeIndex, symbols: pd.Index):
     ca = ca[ca["symbol"].isin(symbols)].copy()
     ca = ca.drop_duplicates(["symbol", "ex_date_adj", "dividend_type", "dividend_amount"])
@@ -237,9 +302,10 @@ class DataLoader:
             out[key] = pd.read_parquet(path)
         return out
 
-    def load(self, start=None, end=None) -> MarketData:
+    def load(self, start=None, end=None, infer_splits: bool = True, impute_dividends: bool = False) -> MarketData:
         raw = self.read_raw()
-        md = MarketData.from_frames(raw["eod"], raw["snap"], raw["corp_actions"], raw["symbology"])
+        md = MarketData.from_frames(raw["eod"], raw["snap"], raw["corp_actions"], raw["symbology"],
+                                    infer_splits=infer_splits, impute_dividends=impute_dividends)
         if start is not None or end is not None:
             md = md.subset(start, end)
         logger.info("Loaded %d dates x %d symbols", len(md.dates), len(md.symbols))
