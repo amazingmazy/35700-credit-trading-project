@@ -46,7 +46,9 @@ def main(argv=None) -> dict:
 
     config = BacktestConfig()
     market = DataLoader(args.data).load(args.start, args.end, universe_rule=args.universe)
-    strategy = STRATEGY_REGISTRY[args.strategy]()
+    cls = STRATEGY_REGISTRY[args.strategy]
+    # strategies that precompute causal signals from the panel (TeamBook) declare needs_market
+    strategy = cls(market=market) if getattr(cls, "needs_market", False) else cls()
     result = Backtester(market, strategy, config).run()
 
     bench = None
