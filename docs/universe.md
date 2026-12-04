@@ -3,7 +3,7 @@
 **Result:** 213 ETFs in the symbology file → **46** with complete corporate-action records → **40 tradable ETFs**.
 **Default everywhere:** `DataLoader("data").load()` builds the 40-ETF universe. `ctx.universe()` leaves the other 173 out, and the engine forces any target in them to zero.
 **Reproduce:** `python scripts/universe_report.py` prints every number in this document. Tests are in `tests/test_universe_screen.py` and `tests/test_data_quality.py`.
-**Change log:** `DEVIATIONS_UNIVERSE.md`, which builds on Michael's `DEVIATIONS.md`.
+**Assumptions:** how the universe fits with the other data and trading rules is explained in `docs/explanation.md`.
 
 ## 1. Guidance we follow
 

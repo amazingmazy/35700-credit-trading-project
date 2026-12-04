@@ -1,6 +1,6 @@
 """Value-tilted credit core + duration dial + residual-reversion overlay, and the final `credit_rv` strategy.
 
-Final strategy (registered as "credit_rv", docs/credit_rv_strategy.md): the core fully DV01-hedged plus the
+The `credit_rv` strategy (registered as "credit_rv"): the core fully DV01-hedged plus the
 1-factor overlay, combined by EqualRiskBook (overlay sized to the core's trailing one-quarter volatility).
 The components below are also registered on their own for comparison.
 
@@ -486,7 +486,7 @@ class EqualRiskBook(Strategy):
 
 
 # ---------------------------------------------------------------------------- final strategy
-QUARTER = 63  # trading days: the single estimation horizon (docs/credit_rv_strategy.md, section 3)
+QUARTER = 63  # trading days: the single estimation horizon of credit_rv
 
 
 @register("credit_rv")

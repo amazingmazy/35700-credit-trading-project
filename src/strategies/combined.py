@@ -10,7 +10,7 @@ combined book (the sleeves' own bands are bypassed), then the engine applies the
 actions and the gross checks to the single book.
 
 A sleeve is any object with `target_weights(ctx) -> pd.Series` indexed by symbol: a WeightStrategy, a
-HedgedCreditBase subclass, or a lookup of precomputed weights. Every sleeve is called on every decision date
+HedgedCreditBase subclass, a lookup of precomputed weights, or any share-target strategy wrapped in SharesSleeve. Every sleeve is called on every decision date
 after its own warmup, so stateful sleeves (the volatility timer) keep a complete history.
 """
 from __future__ import annotations
@@ -23,10 +23,46 @@ from src.strategies.base import Strategy
 from src.strategies.hedged_credit import l1_change
 
 
+class SharesSleeve:
+    """Lets a strategy that returns SHARE targets (`generate_targets`) be a CombinedBook sleeve.
+
+    target_weights = target shares x the day-T 3PM price / config.gmv_target, so CombinedBook's conversion back to
+    shares (`ctx.weights_to_shares`, same price) returns the strategy's own share targets times the sleeve's share.
+    A NaN target ("hold") keeps the sleeve's previous target for that symbol, which is the sleeve's own position,
+    not the combined book's. The wrapped strategy must not read ctx.positions for its targets (the combined book's
+    positions are not its own); for CompositeStrategy that means min_trade_usd=0 and rebalance_band=0.
+    """
+
+    def __init__(self, strategy: Strategy):
+        self.strategy = strategy
+        self.warmup = int(getattr(strategy, "warmup", 0))
+        self._last: pd.Series | None = None
+
+    def target_weights(self, ctx: DecisionContext) -> pd.Series:
+        raw = self.strategy.generate_targets(ctx)
+        shares = pd.Series(0.0, index=ctx.symbols)  # omitted symbol -> flat
+        if raw is not None:
+            raw = pd.Series(raw, dtype=float)
+            raw = raw[raw.index.isin(ctx.symbols)]
+            shares.loc[raw.index] = raw.to_numpy()  # an explicit NaN stays NaN -> hold (filled below)
+        if self._last is not None:
+            shares = shares.fillna(self._last)
+        shares = shares.fillna(0.0)
+        self._last = shares
+        return (shares * ctx.price / ctx.config.gmv_target).fillna(0.0)
+
+    def __repr__(self) -> str:
+        return f"SharesSleeve({self.strategy!r})"
+
+
 class CombinedBook(Strategy):
     name = "combined_book"
 
-    def __init__(self, sleeves: dict[str, tuple[object, float]], band: float = 0.10):
+    def __init__(self, sleeves: dict[str, tuple[object, float]], band: float = 0.10, max_total_share: float = 1.0):
+        """max_total_share: largest allowed sum of shares. 1.0 (default) keeps the book within the gross target
+        even before netting. A larger value sizes the book up when netting keeps its gross well below the target;
+        on days the target gross still exceeds config.gmv_target, the engine's risk check scales the whole book
+        down (the $60MM cap is never relaxed)."""
         if not sleeves:
             raise ValueError("CombinedBook needs at least one sleeve")
         for label, (sleeve, share) in sleeves.items():
@@ -35,8 +71,9 @@ class CombinedBook(Strategy):
             if share < 0:
                 raise ValueError(f"sleeve {label!r} has a negative share")
         total = sum(share for _, share in sleeves.values())
-        if total > 1 + 1e-12:
-            raise ValueError(f"sleeve shares sum to {total:.3f} > 1: the book would exceed the gross target")
+        if total > max_total_share + 1e-12:
+            raise ValueError(f"sleeve shares sum to {total:.3f} > max_total_share={max_total_share:g}: "
+                             "the book could exceed the gross target before netting")
         self.sleeves = sleeves
         self.band = band
         self.warmup = 0  # each sleeve handles its own warmup (empty weights until ready)

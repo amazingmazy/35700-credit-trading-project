@@ -1,6 +1,10 @@
-"""Audit of the combined book (docs/combined_portfolio.md, run A), required because its Sharpe is above 1.
+"""Audit of the chosen portfolio, required because its Sharpe is above 1.
 
     python scripts/audit_combined_book.py
+
+Portfolio C from scripts/strategy_selection.py (volatility-managed credit + value core with duration dial +
+residual reversion + HY hazard edge + IG hazard edge), one-fifth each, traded as one book on the 40-ETF universe.
+Components are built with strategy_selection.candidate_factories, so this is exactly the book that was selected.
 
 Checks
   1. PnL identity and attribution: pnl = price PnL + distributions - costs; PnL by fund recomputed independently
@@ -15,7 +19,10 @@ Checks
   5. Concentration: share of PnL from the best days, Sharpe without the best/worst days, Sharpe by year.
   6. Data behind the holdings: position-days on missing or stale closes, large one-day returns of held funds.
   7. Execution: commission against filled shares, unfilled share of target gross.
-Writes results/combined/audit/*.csv and prints a summary.
+  8. Rates against credit: PnL explained by the book's interest-rate exposure (DV01 x the day's Treasury yield
+     change, taken from IEF), and the Sharpe with that part removed. The duration dial keeps rate risk on purpose.
+  9. PnL by component: each component's share of the book on every trading decision x the funds' total returns.
+Writes results/portfolio_c/audit/*.csv and prints a summary.
 """
 from __future__ import annotations
 
@@ -30,17 +37,36 @@ sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from combined_portfolio import hy_raw_edge, ig_carry_rolldown, loans_vs_hyg, lookup, market  # noqa: E402
+from strategy_selection import CHOSEN, PORTFOLIOS, candidate_factories  # noqa: E402
+
+market, FACTORIES = candidate_factories(as_sleeves=True)  # loads the market (40-ETF universe)
+
 from src.backtester import Backtester  # noqa: E402
 from src.config import BacktestConfig  # noqa: E402
 from src.data_quality import clean_analytics  # noqa: E402
 from src.performance import bill_rate_from_market, financing_charge, sharpe_ratio  # noqa: E402
 from src.research.universe import bucket_of  # noqa: E402
 from src.strategies.combined import CombinedBook  # noqa: E402
-from src.strategies.vol_managed import VolManagedCredit  # noqa: E402
 
-OUT = ROOT / "results" / "combined" / "audit"
+OUT = ROOT / "results" / "portfolio_c" / "audit"
 CAP = 1e7
+
+
+class RecordingBook(CombinedBook):
+    """CombinedBook that keeps each component's weights as of the last trade (the book holds between trades)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.held_sleeves: dict[pd.Timestamp, pd.DataFrame] = {}
+        self._current = None
+
+    def generate_targets(self, ctx):
+        out = super().generate_targets(ctx)
+        if out.notna().any():  # a trade: the book moves to this day's sleeve weights
+            self._current = self.last_sleeve_weights.copy()
+        if self._current is not None:
+            self.held_sleeves[ctx.date] = self._current
+        return out
 pd.set_option("display.width", 220)
 pd.set_option("display.max_columns", 30)
 pd.set_option("display.float_format", "{:,.3f}".format)
@@ -61,11 +87,10 @@ def lo_adjusted_sharpe(r: pd.Series, q: int = 252, lags: int = 10) -> tuple[floa
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     config = BacktestConfig()
-    sleeves = {
-        "vol_managed": (VolManagedCredit(), 0.25), "loans": (lookup("loans20", loans_vs_hyg(20)), 0.25),
-        "hy_edge": (lookup("hy60", hy_raw_edge(60)), 0.25), "ig_carry": (lookup("ig20", ig_carry_rolldown(20)), 0.25),
-    }
-    res = Backtester(market, CombinedBook(sleeves), config, record_orders=True, record_targets=True).run()
+    names = PORTFOLIOS[CHOSEN]
+    book = RecordingBook({n: (FACTORIES[n](), 1.0 / len(names)) for n in names})
+    print(f"{CHOSEN}, {1 / len(names):.0%} each")
+    res = Backtester(market, book, config, record_orders=True, record_targets=True).run()
     d, pos = res.daily, res.positions
     tick = market.tickers()
     close = market.eod["close"]
@@ -217,6 +242,52 @@ def main() -> None:
     print(f"unfilled share of target gross: median {miss.median():.2%}, 90th percentile {miss.quantile(0.9):.2%}, "
           f"max {miss.max():.2%}")
     print(f"days above the $60MM cap: {int(d['gmv_breach'].sum())}; max gross ${d['gmv'].max() / 1e6:,.1f}MM")
+
+    # ------------------------------------------------------------------ 8. rates against credit
+    section("8. Rates against credit")
+    ief = market.symbol_for("IEF")
+    dur_ief = market.eod["duration"][ief].ffill().shift(1)
+    dy_bp = -tr[ief] / dur_ief * 1e4  # Treasury yield change implied by IEF's return, bp
+    dv01 = d["dv01"].shift(1).fillna(0.0)  # $ per -1bp, long positive, held over day t
+    rates_pnl = (-dv01 * dy_bp).fillna(0.0)  # yields up -> a long-duration book loses
+    credit_pnl = d["pnl"] - rates_pnl
+    print(f"book DV01: average {d['dv01'].mean():,.0f} $/bp, average absolute {d['dv01'].abs().mean():,.0f}, "
+          f"range {d['dv01'].min():,.0f} to {d['dv01'].max():,.0f}")
+    print(f"PnL explained by rates (DV01 x IEF-implied yield change): ${ann(rates_pnl):,.0f}k a year "
+          f"of ${ann(d['pnl']):,.0f}k ({rates_pnl.sum() / d['pnl'].sum():.0%})")
+    print(f"Sharpe of the book {sharpe:.3f}; with the rates part removed {sharpe_ratio(credit_pnl / CAP):.3f}; "
+          f"of the rates part alone {sharpe_ratio(rates_pnl / CAP):.3f}")
+    print(f"correlation of daily PnL with IEF's return: {d['pnl'].corr(tr[ief]):.3f}")
+    print("rates PnL by year ($k):", (rates_pnl.groupby(rates_pnl.index.year).sum() / 1e3).round(0).to_dict())
+    print("  (The DV01 field values the loan funds at the data's ~3.6-year duration; component 1 hedges them as "
+          "0.25 years, so the book's DV01, and this estimate, overstate its rate exposure slightly.)")
+
+    # ------------------------------------------------------------------ 9. PnL by component
+    section("9. PnL by component")
+    G = config.gmv_target
+    dates = market.dates
+    comp = {}
+    for k in names:
+        w = pd.DataFrame({t: sw[k] for t, sw in book.held_sleeves.items()}).T.reindex(dates).ffill().fillna(0.0)
+        dollars = w * G  # $ target per symbol, held from the close of the decision day
+        comp[k] = (dollars.shift(1) * tr).sum(axis=1)  # earns the next day's total return
+    comp = pd.DataFrame(comp)
+    explained = comp.sum(axis=1)
+    actual = fund_pnl.sum(axis=1)  # PnL before costs
+    print(f"sum of components ${explained.sum():,.0f} against the book's PnL before costs ${actual.sum():,.0f} "
+          f"(difference from fills, whole shares and price moves between 3PM and the close)")
+    rows = {}
+    for k in names:
+        s = comp[k]
+        rows[k] = {"total_pnl_k": s.sum() / 1e3, "share_of_total": s.sum() / explained.sum(),
+                   "sharpe_inside_book": sharpe_ratio(s / CAP),
+                   "pnl_2020_22_k": s[s.index.year <= 2022].sum() / 1e3, "pnl_2023_26_k": s[s.index.year >= 2023].sum() / 1e3}
+    by_comp = pd.DataFrame(rows).T
+    print(by_comp.round(2).to_string())
+    print("component PnL by year ($k):\n", (comp.groupby(comp.index.year).sum() / 1e3).round(0).T.to_string())
+    print("correlation of component PnL, excluding 2020:\n", comp[comp.index.year != 2020].corr().round(2).to_string())
+    by_comp.to_csv(OUT / "pnl_by_component.csv")
+    pd.DataFrame({"rates_pnl": rates_pnl, "credit_pnl": credit_pnl, "pnl": d["pnl"]}).to_csv(OUT / "rates_vs_credit.csv")
 
 
 if __name__ == "__main__":

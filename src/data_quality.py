@@ -14,9 +14,9 @@ documented imputation track.
 
 NOTE on point-in-time: the exclusion list is derived from the full sample. It is a data-integrity
 filter on the supplied corporate-action records, not a selection on performance. It is stated as an
-assumption in the README and DEVIATIONS.md.
+assumption in the README and docs/explanation.md.
 
-Trading-universe screen (branch universe-40-filter; see docs/universe.md and DEVIATIONS_UNIVERSE.md).
+Trading-universe screen (see docs/universe.md).
 Instructor guidance (Nov 30): do not impute missing data; filter the trading universe to ETFs with enough
 volume and complete data for the fields the strategy uses, and state the thresholds. On top of the
 corporate-action rule, an ETF must also have:

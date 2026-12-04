@@ -1,51 +1,108 @@
-# Credit ETF Backtester — FINM 35700 Group Project
+# Credit ETF Trading Strategy — FINM 35700 Group Project
 
-Modular, object-oriented daily backtester for the Credit ETF trading strategy project.
-New strategies plug in as one class. The engine enforces the project's information, execution and capital rules, and pytest checks them.
+A modular, object-oriented daily backtester for the credit ETF project, and the strategy built on it: a portfolio of
+five credit strategies traded as one book. The engine enforces the project's information, execution and capital
+rules, and pytest checks them.
 
-## Run
+## The strategy
+
+Five credit strategies, one-fifth each, traded as one book on a 40-ETF universe:
+
+| # | Component | Role |
+|---|---|---|
+| 1 | Volatility-managed credit: rates-hedged long credit basket, sized down when volatility rises | Return engine |
+| 2 | Value credit core with duration dial: credit ETFs paying the most spread per unit of risk, rate exposure timed | Return engine |
+| 3 | Credit residual mean reversion (Avellaneda–Lee), hedged to the rates factor and DV01 | Diversifier |
+| 4 | High-yield hazard curve: HY funds against a fitted Nelson–Siegel spread curve | Diversifier |
+| 5 | Investment-grade hazard curve: the same across IG funds | Diversifier |
+
+| Full sample, 2020-01-02 to 2026-10-23, after costs | |
+|---|---|
+| Sharpe (project formula) | **1.40** (1.39 adjusted for autocorrelation) |
+| Sharpe net of financing | 1.14 |
+| Sharpe excluding 2020 | 0.98 |
+| Annual net PnL | $375k |
+| Maximum drawdown | 3.3% ($416k) |
+| Average / maximum gross exposure | $26MM / $37MM (cap $60MM, never breached) |
+
+- **The strategy, results and checks:** [`docs/combined_portfolio.md`](docs/combined_portfolio.md)
+- **Every assumption and implementation choice:** [`docs/explanation.md`](docs/explanation.md)
+
+## Setup
 
 The supplied data is not in the repo. Copy the four course parquet files (`etf_symbology`, `etf_data_eod`,
 `etf_data_3pm`, `etf_dividends_splits`) into `data/`. Real-data tests skip automatically without them.
 
 ```bash
-# Python 3.12 (the `finm` conda env works); base Anaconda on this machine has a broken numpy
-conda activate finm            # or call C:\Users\<you>\anaconda3\envs\finm\python.exe directly
+conda create -n finm python=3.12 -y
+conda activate finm
 pip install -r requirements.txt
+```
 
-python main.py --list                              # registered strategies
-python main.py --strategy equal_weight_long        # full sample, writes results/<strategy>/
-python main.py --strategy momentum_ls --start 2021-01-01 --benchmark AGG
+## Run
 
-pytest -m "not slow"                               # fast synthetic tests (~30s)
-pytest                                             # + full real-data smoke run (~1 min)
-coverage run --source=src -m pytest && coverage report -m
+```bash
+# the portfolio as one book (~10 min) -> results/selection/engine_portfolios.csv and daily PnL
+python scripts/strategy_selection.py engine C
 
-# research notebook (signal measurements on the clean ETFs; takes a few minutes)
+# checks on the portfolio: PnL identity, yields, distribution, extreme days, rates vs credit, PnL by component
+python scripts/audit_combined_book.py                   # -> results/portfolio_c/audit/
+
+# how the components were compared (slow: each candidate run alone, then combinations scored)
+python scripts/strategy_selection.py run
+python scripts/strategy_selection.py select             # -> results/selection/
+
+# component 1: against the unmanaged basket, and robustness to its settings
+python scripts/robustness_vol_managed.py                # -> results/vol_managed/
+
+# a single registered strategy
+python main.py --list
+python main.py --strategy credit_vol_managed            # -> results/credit_vol_managed/
+
+# the trading universe (213 -> 46 -> 40 ETFs)
+python scripts/universe_report.py
+
+# tests
+pytest -m "not slow"                                    # synthetic tests
+pytest                                                  # + real-data runs
+```
+
+`main.py` writes, per strategy: `daily.csv` (PnL, distributions, costs, equity, gross, DV01, turnover),
+`positions.csv`, `orders.csv`, `metrics.json`, `signal_ic.csv` (if the strategy defines `signal`), `report.png` and
+`data_quality.json`. Pass `--universe corp_actions` (46 ETFs) or `--universe none` (213) to compare universes.
+
+Registered strategies: `credit_vol_managed` and `credit_base` (component 1 and its unmanaged basket),
+`value_credit_core`, `credit_core_dial`, `residual_reversion`, `credit_rv`, and the engine baselines `no_trade`,
+`buy_and_hold`, `equal_weight_long`, `momentum_ls`. Components 4 and 5 are built from the research library and run
+through the same backtester in `scripts/strategy_selection.py`.
+
+## Documentation
+
+| File | Contents |
+|---|---|
+| [`docs/combined_portfolio.md`](docs/combined_portfolio.md) | The strategy: components, why these five, results, checks, risks |
+| [`docs/explanation.md`](docs/explanation.md) | Data treatment, corporate actions, universe, information rule, execution, metrics and construction choices |
+| [`docs/universe.md`](docs/universe.md) | The 40-ETF universe: every filter, its threshold, justification and sensitivity |
+| [`docs/data_gap.md`](docs/data_gap.md) | The gaps in the supplied corporate-action file |
+| [`docs/results_audit.md`](docs/results_audit.md) | Research appendix: the signal measurements the strategies came from (46-ETF universe) |
+
+The research notebook regenerates the signal measurements in `docs/results_audit.md`:
+
+```bash
 pip install -r requirements-notebook.txt
 jupyter nbconvert --to notebook --execute --inplace notebooks/credit_etf_research.ipynb
 ```
 
-Outputs per run: `daily.csv` (PnL, dividends, costs, equity, GMV, DV01, turnover…), `positions.csv`,
-`orders.csv`, `metrics.json`, `signal_ic.csv` (if the strategy defines `signal`), `report.png`, `data_quality.json`.
+## Repository layout
 
-This branch departs from the original scaffold in a few places; each one is listed with its reason and test in
-[`DEVIATIONS.md`](DEVIATIONS.md). The gaps in the supplied corporate-action file are described in
-[`docs/data_gap.md`](docs/data_gap.md).
-
-**Trading universe: 40 ETFs.** Every filter (corporate-action records, data to the end of the sample, median
-$ volume ≥ $5MM, price-data coverage ≥ 99%, yield/duration/DV01 coverage ≥ 95%), with its threshold and
-justification, is in [`docs/universe.md`](docs/universe.md); the code changes are in
-[`DEVIATIONS_UNIVERSE.md`](DEVIATIONS_UNIVERSE.md). `DataLoader("data").load()` uses it by default; run
-`python scripts/universe_report.py` to regenerate the numbers, or pass `--universe corp_actions` (46 ETFs) or
-`--universe none` (213) to `main.py` to compare.
-
-**Strategy `credit_rv`:** a fully rates-hedged value credit core plus a rates-neutral credit mean-reversion overlay
-(Avellaneda–Lee PCA residuals), sized to equal risk over a trailing quarter. Sharpe 1.16 (1.15 net of financing,
-0.96 excluding 2020), max drawdown 5.3%, positive in every year including 2022. Run
-`python main.py --strategy credit_rv`; description, parameter justification and results in
-[`docs/credit_rv_strategy.md`](docs/credit_rv_strategy.md), changes in [`DEVIATIONS_CREDIT_RV.md`](DEVIATIONS_CREDIT_RV.md),
-tables reproduced by `python scripts/credit_rv_report.py`.
+```
+src/                  engine: data loading, decision context, risk check, execution, portfolio, performance
+src/strategies/       strategies: hedged_credit, vol_managed, credit_core, residual_reversion, combined, baselines
+src/research/         signal library: hazard curves, panels and rates hedge, signals, statistics, universe buckets
+scripts/              portfolio runs, selection, audit, robustness, universe report
+scripts/audit/        research scripts behind docs/results_audit.md (common.py also builds components 4 and 5)
+tests/                engine, strategies, combined book, universe screen and look-ahead tests
+```
 
 ## Adding a strategy
 
@@ -69,7 +126,9 @@ class Carry(WeightStrategy):
 
 Use `Strategy.generate_targets(ctx) -> pd.Series` (target **shares**) for full control, or
 `WeightStrategy.target_weights(ctx)` (fractions of the $57MM gross target). In the returned Series, omitted symbols mean
-*flatten* and NaN means *hold*. A held position can still be scaled down by the GMV checks.
+*flatten* and NaN means *hold*. A held position can still be scaled down by the gross checks. To trade several
+strategies as one book, combine them with `CombinedBook` (`src/strategies/combined.py`); wrap a share-target strategy
+in `SharesSleeve`.
 
 ## What a strategy can see (`DecisionContext`)
 
@@ -78,40 +137,41 @@ Use `Strategy.generate_targets(ctx) -> pd.Series` (target **shares**) for full c
 | `history(field, lookback)` / `eod_row(field, lag>=1)` | EOD fields + `total_return` | dates **< T** only |
 | `snapshot()` / `price` | 3PM last/bid/ask/mid; decision price = last, else mid | day T |
 | `known_corp_actions()` | events with `declared_date <= T` | known at submission |
-| `positions`, `equity`, `universe(min_history)`, `weights_to_shares()` | portfolio state and helpers | point-in-time, except the data-quality exclusion in `universe()` (full sample) |
+| `symbology()` | static reference data (ticker, name) | no market data |
+| `positions`, `equity`, `universe(min_history)`, `weights_to_shares()` | portfolio state and helpers | point-in-time, except the universe filter (full sample) |
 
-Day-T close and volume are only used by `ExecutionHandler`/`Portfolio`. `tests/test_context.py` corrupts every value from day T onward
-and asserts the day-T decisions do not change.
+Day-T close and volume are only used by `ExecutionHandler`/`Portfolio`. Tests corrupt every value from day T onward
+and assert that the day-T decisions do not change.
 
 ## Architecture
 
 ```
-DataLoader ─► MarketData (dates × symbols panels, corp actions, total returns)
+DataLoader ─► MarketData (dates × symbols panels, corp actions, total returns, 40-ETF universe)
                    │
 Backtester loop, each date T:
   Portfolio.apply_corporate_actions(T)    splits rescale shares; cash distributions to holders (shorts pay)
-  DecisionContext(T) ─► Strategy.generate_targets / signal
-  RiskManager.check                       normalise, untradable → hold, scale to GMV target, worst-case GMV
+  DecisionContext(T) ─► Strategy.generate_targets / signal   (CombinedBook: sum of components' weights)
+  RiskManager.check                       normalise, untradable → hold, scale to gross target, worst-case gross
   ExecutionHandler.execute                MOC @ close_T, ≤ floor(3% · volume_T), $0.0035/share, remainder cancelled
-  Portfolio.apply_fills / mark            mark-to-market, PnL, GMV, DV01
+  Portfolio.apply_fills / mark            mark-to-market, PnL, gross, DV01
                    ▼
-BacktestResult ─► PerformanceAnalyzer (required metrics, IR vs AGG, costs/turnover)
+BacktestResult ─► PerformanceAnalyzer (required metrics, net-of-financing Sharpe, costs/turnover)
               └─► SignalAnalyzer (IC, Rank IC, ICIR, decay at 1/5/20 days)
 ```
 
-## Assumptions (to state in the presentation)
+## Key assumptions
 
-- **Calendar:** dates common to the EOD and 3PM files. This removes the 6 EOD-only bond holidays (Columbus Day and Veterans Day).
-- **Universe:** the 213 symbology ISINs. Strategies should filter point-in-time with `ctx.universe(min_history)`. 9 ETFs list during the sample and none delist.
-- **Data quality (`clean_universe_only=True` by default):** 167 ETFs have a missing dividend record (the file has almost no cash records for Dec 2024 – Jul 2025) or an unrecorded reverse split (BBAG, USFR). They are left out of `ctx.universe()` and any target in them is rejected, for the whole sample; 46 ETFs remain. On top of that, the trading-universe screen (`DataLoader.load` default, [`docs/universe.md`](docs/universe.md)) drops 6 more for liquidity or missing analytics, leaving **40**. These lists are built from the full sample: they filter on the integrity and tradability of the data, not on performance, and are not point-in-time. Missing data is never imputed. Set `clean_universe_only=False` for the original behaviour.
-- **Corporate actions** are applied on `ex_date_adj`; an ex-date on a removed holiday rolls to the next trading day.
-  - Income, Cap Gains, Special/Regular Cash and ROC are paid as cash per share held at the T-1 close (short positions pay them).
-  - A stock split multiplies the share count by `dividend_amount`.
-  - Omitted, Cancelled and Discontinued are ignored. Exact duplicate rows are dropped.
-- **Prices** are raw closes. Missing closes are marked at the last valid close, and no trade can happen without a close.
-- **Execution:** whole shares (truncated toward zero). Fill = sign × min(|order|, floor(0.03 × volume_T)). Zero or NaN volume → no fill. Unfilled remainder is cancelled, and the strategy re-targets the next day.
-- **Gross exposure:** sized to $57MM at 3PM prices (a $3MM buffer for 3PM→close moves). By default the sizing assumes the worst case: gross-reducing orders may not fill while gross-increasing orders fill fully. Post-trade GMV is checked against the $60MM cap and any breach is flagged.
-- **DV01:** per share = `dv01 / 100` (YAS_RISK ≈ close × modDur / 100), so aggregate DV01 = Σ q · dv01 / 100 in $ per −1bp, with long positive. Durations above 50 or below 0, and negative DV01s, are treated as bad data.
-- **Metrics:** zero rates, financing, borrow and cash interest. r_T = PnL_T / $10MM. ddof = 1, 252 days per year, every day included. Warm-up days are reported separately.
-- **Sharpe, two versions:** `sharpe` is the project formula (r_f = 0, zero financing). It counts the whole yield of a net-long book as excess return, so a T-bill ETF, which earns only the risk-free rate, scores far above 1 on it. `sharpe_net_of_financing` charges the T-bill rate (SHV `yield` field, lagged a day) on the net dollar exposure carried overnight; the two are equal for a dollar-neutral book. We work with the net-of-financing figure, show the project-formula figure only next to it, and audit any net-of-financing Sharpe above 1 before reporting it.
-- **IC t-stats:** for 5- and 20-day horizons the t-stat allows for overlapping forward windows (Newey-West); `t_stat_naive` is the unadjusted value.
+Full detail, with reasons and tests, in [`docs/explanation.md`](docs/explanation.md).
+
+- **Calendar:** dates common to the EOD and 3PM files (the six EOD-only bond holidays are dropped).
+- **Universe:** 40 ETFs. 167 of the 213 are excluded for incomplete dividend or split records, and 6 more for
+  liquidity or missing analytics. The filters use the full sample and screen data integrity, not performance.
+  Missing data is never imputed.
+- **Corporate actions** apply on `ex_date_adj`: cash is paid per share held at the previous close (shorts pay),
+  splits rescale the share count.
+- **Execution:** fills at the day-T close, at most 3% of day-T volume, whole shares, $0.0035 per share; unfilled
+  quantity is cancelled.
+- **Capital and gross:** $10MM fixed capital; gross sized to $57MM at 3PM prices against the $60MM cap.
+- **Metrics:** r_T = PnL_T / $10MM, r_f = 0, ddof = 1, 252 days a year, every day included. A net-of-financing
+  Sharpe is reported alongside, because with r_f = 0 a net-long book's whole yield counts as excess return.
+- **DV01:** sum of shares × `dv01` / 100, in $ per −1bp, longs positive.
