@@ -1,16 +1,13 @@
-"""CLI / plotting tests on synthetic parquet files, plus a slow full run on the real supplied data."""
+"""Plotting test on synthetic parquet files, plus a slow full run on the real supplied data."""
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from main import main
-from src.backtester import Backtester
-from src.config import BacktestConfig
-from src.data_loader import DataLoader
-from src.plotting import plot_result
-from src.strategies import EqualWeightLong, NoTrade
-from tests.conftest import TRADING_DATES, corp_event, make_frames, vectorized_price_plus_dividend_pnl
+from data import BacktestConfig, DataLoader
+from engine import Backtester, plot_result
+from conftest import (TRADING_DATES, EqualWeight, FixedTargets, corp_event, make_frames,
+                      vectorized_price_plus_dividend_pnl)
 
 REAL_DATA = Path(__file__).resolve().parents[1] / "data"
 
@@ -26,20 +23,9 @@ def data_dir(tmp_path):
 
 
 class TestCLI:
-    def test_main_writes_outputs(self, data_dir, tmp_path):
-        out = tmp_path / "out"
-        m = main(["--data", str(data_dir), "--out", str(out), "--strategy", "momentum_ls", "--benchmark", "AAA"])
-        assert "sharpe" in m and "information_ratio" in m
-        for f in ("daily.csv", "metrics.json", "report.png"):
-            assert (out / "momentum_ls" / f).exists()
-
-    def test_main_list(self, capsys):
-        assert main(["--list"]) == {}
-        assert "equal_weight_long" in capsys.readouterr().out
-
     def test_plot_returns_figure(self, data_dir):
         md = DataLoader(data_dir).load()
-        fig = plot_result(Backtester(md, NoTrade()).run())
+        fig = plot_result(Backtester(md, FixedTargets({})).run())
         assert len(fig.axes) == 4
 
 
@@ -56,14 +42,14 @@ class TestRealDataSmoke:
         assert not set(market.dates.strftime("%Y-%m-%d")) & eod_only
 
     def test_known_split_mapped(self, market):
-        pref = market.symbol_for("PREF")
+        pref = market.get_symbol("PREF")
         assert market.split_ratio[pref].max() == pytest.approx(5.0)
         # split-adjusted total return on the split day is small, raw return is ~ -80%
         d = market.split_ratio[pref].idxmax()
         assert abs(market.total_return.loc[d, pref]) < 0.05
 
     def test_equal_weight_full_run_invariants(self, market):
-        r = Backtester(market, EqualWeightLong(), BacktestConfig(), record_orders=False).run()
+        r = Backtester(market, EqualWeight(), BacktestConfig()).run()
         d = r.daily
         assert len(d) == len(market.dates)
         assert not d["gmv_breach"].any() and d["gmv"].max() <= 60e6

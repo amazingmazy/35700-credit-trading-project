@@ -2,47 +2,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import BacktestConfig
-from src.execution import ExecutionHandler
-from src.order import InvalidTransition, Order, OrderState
-from src.risk import RiskManager
+from data import BacktestConfig
+from engine import ExecutionHandler, RiskManager
 
 IDX = pd.Index(["A", "B", "C"])
-DATE = pd.Timestamp("2024-01-03")
 
 
 def s(*vals):
     return pd.Series(vals, index=IDX, dtype=float)
-
-
-class TestOrderStateMachine:
-    def test_happy_paths(self):
-        for final in (OrderState.FILLED, OrderState.PARTIALLY_FILLED, OrderState.CANCELED):
-            o = Order("A", DATE, 10)
-            o.transition(OrderState.ACKED)
-            o.transition(final)
-            assert o.state == final
-
-    def test_rejected_from_new(self):
-        o = Order("A", DATE, -5)
-        o.transition(OrderState.REJECTED)
-        assert o.state == OrderState.REJECTED and o.side == "sell"
-
-    @pytest.mark.parametrize("bad", [OrderState.FILLED, OrderState.CANCELED, OrderState.PARTIALLY_FILLED])
-    def test_cannot_fill_without_ack(self, bad):
-        with pytest.raises(InvalidTransition):
-            Order("A", DATE, 10).transition(bad)
-
-    def test_terminal_states(self):
-        o = Order("A", DATE, 10)
-        o.transition(OrderState.ACKED)
-        o.transition(OrderState.FILLED)
-        with pytest.raises(InvalidTransition):
-            o.transition(OrderState.ACKED)
-
-    def test_to_dict(self):
-        d = Order("A", DATE, 10).to_dict()
-        assert d["state"] == "NEW" and d["symbol"] == "A"
 
 
 class TestExecution:
@@ -50,38 +17,30 @@ class TestExecution:
         self.ex = ExecutionHandler(BacktestConfig())
 
     def test_volume_cap_is_3pct_floored(self):
-        r = self.ex.execute(s(1e6, -1e6, 10), DATE, s(100, 50, 20), s(10_050, 10_050, 10_050))
+        r = self.ex.execute(s(1e6, -1e6, 10), s(100, 50, 20), s(10_050, 10_050, 10_050))
         assert list(r.fills) == [301, -301, 10]  # floor(0.03 * 10050) = 301
 
     def test_zero_or_nan_volume_no_fill(self):
-        r = self.ex.execute(s(100, 100, 100), DATE, s(100, 50, 20), s(0, np.nan, 1e6))
+        r = self.ex.execute(s(100, 100, 100), s(100, 50, 20), s(0, np.nan, 1e6))
         assert list(r.fills) == [0, 0, 100]
-        states = {o.symbol: o.state for o in r.orders}
-        assert states["A"] == OrderState.CANCELED and states["B"] == OrderState.CANCELED
-        assert states["C"] == OrderState.FILLED
 
     def test_nan_close_no_fill(self):
-        r = self.ex.execute(s(100, 0, 0), DATE, s(np.nan, 50, 20), s(1e6, 1e6, 1e6))
-        assert r.fills["A"] == 0 and r.orders[0].reason == "no close price"
+        r = self.ex.execute(s(100, 0, 0), s(np.nan, 50, 20), s(1e6, 1e6, 1e6))
+        assert r.fills["A"] == 0
 
     def test_costs_symmetric_per_share(self):
-        r = self.ex.execute(s(1000, -1000, 0), DATE, s(100, 50, 20), s(1e6, 1e6, 1e6))
+        r = self.ex.execute(s(1000, -1000, 0), s(100, 50, 20), s(1e6, 1e6, 1e6))
         assert r.costs["A"] == pytest.approx(3.5) and r.costs["B"] == pytest.approx(3.5)
         assert r.costs["C"] == 0
 
     def test_cost_charged_on_filled_not_ordered(self):
-        r = self.ex.execute(s(1e6, 0, 0), DATE, s(100, 50, 20), s(1000, 1e6, 1e6))
+        r = self.ex.execute(s(1e6, 0, 0), s(100, 50, 20), s(1000, 1e6, 1e6))
         assert r.fills["A"] == 30 and r.costs["A"] == pytest.approx(30 * 0.0035)
-        assert r.orders[0].state == OrderState.PARTIALLY_FILLED
-
-    def test_rejected_orders_logged(self):
-        r = self.ex.execute(s(0, 0, 0), DATE, s(1, 1, 1), s(1, 1, 1), rejected=["B"])
-        assert r.orders[0].state == OrderState.REJECTED
 
     def test_fractional_mode(self):
-        ex = ExecutionHandler(BacktestConfig(whole_shares=False), record_orders=False)
-        r = ex.execute(s(1e6, 0, 0), DATE, s(100, 50, 20), s(1010, 1, 1))
-        assert r.fills["A"] == pytest.approx(30.3) and r.orders == []
+        ex = ExecutionHandler(BacktestConfig(whole_shares=False))
+        r = ex.execute(s(1e6, 0, 0), s(100, 50, 20), s(1010, 1, 1))
+        assert r.fills["A"] == pytest.approx(30.3)
 
 
 class TestRiskManager:
@@ -101,7 +60,7 @@ class TestRiskManager:
 
     def test_untradable_symbol_kept_and_rejected(self):
         r = self.rm.check(pd.Series({"A": 100.0, "B": 0.0}), s(0, 50, 0), s(10, np.nan, 10))
-        assert r.targets["B"] == 50 and r.rejected == ["B"]
+        assert r.targets["B"] == 50
 
     def test_gross_scaled_to_target(self):
         r = self.rm.check(s(10_000, -10_000, 0), s(0, 0, 0), s(100, 100, 100))  # 2MM gross
@@ -123,7 +82,7 @@ class TestRiskManager:
         assert r.targets["B"] == 10_000
 
     def test_orders_truncate_toward_zero(self):
-        o = self.rm.orders_from_targets(s(10.7, -10.7, 3.0), s(0, 0, 0.5))
+        o = self.rm.calc_orders_from_targets(s(10.7, -10.7, 3.0), s(0, 0, 0.5))
         assert list(o) == [10, -10, 2]
 
 

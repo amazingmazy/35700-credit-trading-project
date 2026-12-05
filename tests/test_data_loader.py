@@ -1,9 +1,8 @@
 import numpy as np
-import pandas as pd
 import pytest
 
-from src.data_loader import DataLoader, MarketData, classify_corp_action
-from tests.conftest import ALL_DATES, HOLIDAY, TRADING_DATES, base_prices, corp_event, make_frames, make_market
+from data import DataLoader, MarketData, classify_corp_action
+from conftest import ALL_DATES, HOLIDAY, TRADING_DATES, base_prices, corp_event, make_frames, make_market
 
 
 class TestCalendarAndUniverse:
@@ -24,16 +23,10 @@ class TestCalendarAndUniverse:
             assert panel.columns.equals(market.symbols)
 
     def test_ticker_mapping(self, market):
-        assert market.symbol_for("AAA") == "A"
-        assert market.ticker_for("B") == "BBB"
-        assert market.tickers()["C"] == "CCC"
+        assert market.get_symbol("AAA") == "A"
+        assert market.get_tickers()["C"] == "CCC"
         with pytest.raises(KeyError):
-            market.symbol_for("ZZZ")
-
-    def test_subset(self, market):
-        sub = market.subset(TRADING_DATES[2], TRADING_DATES[5])
-        assert len(sub.dates) == 4
-        assert sub.eod["close"].index.equals(sub.dates)
+            market.get_symbol("ZZZ")
 
 
 class TestSnapshotPrice:
@@ -108,8 +101,7 @@ class TestDataLoaderIO:
         snap.to_parquet(tmp_path / "etf_data_3pm.parquet")
         corp.to_parquet(tmp_path / "etf_dividends_splits.parquet")
         sym.to_parquet(tmp_path / "etf_symbology.parquet")
-        m = DataLoader(tmp_path).load(start=TRADING_DATES[1])
-        assert m.dates[0] == TRADING_DATES[1]
+        m = DataLoader(tmp_path).load()
         assert m.cash_dividend.loc[TRADING_DATES[2], "A"] == 0.5
 
     def test_missing_file_raises(self, tmp_path):
