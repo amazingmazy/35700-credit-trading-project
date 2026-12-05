@@ -1,14 +1,12 @@
-"""Synthetic market fixtures: 3 universe ETFs (A, B, C) + 1 non-universe instrument (X),
-13 business days of which one (HOLIDAY) exists only in the EOD file."""
+"""Synthetic market: 3 universe ETFs (A, B, C), 1 non-universe instrument (X), 13 business days, one only in EOD."""
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import BacktestConfig
-from src.data_loader import MarketData
-from src.strategies.base import Strategy
+from data import BacktestConfig, MarketData
+from strategies import Strategy
 
 SYMBOLS = ["A", "B", "C"]
 TICKERS = {"A": "AAA", "B": "BBB", "C": "CCC"}
@@ -29,11 +27,7 @@ def base_prices() -> dict[str, np.ndarray]:
 
 
 def make_frames(prices=None, volume=1_000_000.0, corp_rows=None, snap_last_nan=()):
-    """Long-format EOD / 3PM / corp-action / symbology frames like the supplied parquet files.
-
-    snap_last_nan: iterable of (symbol, date) pairs whose 3PM `last` is missing.
-    volume: scalar or dict symbol -> scalar/array.
-    """
+    """Long-format EOD / 3PM / corp-action / symbology frames; snap_last_nan = (symbol, date) pairs with no 3PM last."""
     prices = prices or base_prices()
     eod_rows, snap_rows = [], []
     for sym, px in prices.items():
@@ -70,7 +64,7 @@ def corp_event(symbol, ex_date, amount, dtype="Income", declared=None):
 def vectorized_price_plus_dividend_pnl(market: MarketData, positions: pd.DataFrame) -> pd.Series:
     """Independent check of the ledger: $ held at the prior close x split/dividend-adjusted total return."""
     close = market.eod["close"].ffill()
-    tr = (market.split_ratio * (close + market.cash_dividend)) / close.shift(1) - 1
+    tr = (market.split_ratio * close + market.cash_dividend) / close.shift(1) - 1  # cash per pre-split share
     held_value = positions.shift(1) * close.shift(1)
     return (held_value * tr).where(held_value != 0, 0.0).sum(axis=1)
 
@@ -94,6 +88,19 @@ class FixedTargets(Strategy):
         if self.hold_after_first and self.calls > 1:
             return pd.Series(np.nan, index=ctx.symbols)
         return pd.Series(self.targets, dtype=float)
+
+
+class EqualWeight(Strategy):
+    """Equal $ weight across the point-in-time universe, sized to config.gmv_target."""
+
+    name = "equal_weight"
+
+    def __init__(self, min_history=20):
+        self.min_history = min_history
+
+    def generate_targets(self, ctx):
+        uni = ctx.get_universe(self.min_history)
+        return ctx.calc_shares_from_weights(pd.Series(1.0 / max(len(uni), 1), index=uni))
 
 
 @pytest.fixture
