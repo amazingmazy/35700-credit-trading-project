@@ -18,7 +18,7 @@ STRATEGY_LABELS = {
     "vol_managed": "Vol-managed credit",
     "overlay": "Residual-reversion overlay",
     "loans60": "Loans vs HYG (60d)",
-    "hyedge60": "HY curve edge (60d)",
+    "hyedge60": "HY spread carry (60d)",
     "igcarry20": "IG carry (20d)",
     "iggap20": "IG curve gap, hazard model (20d)",
 }

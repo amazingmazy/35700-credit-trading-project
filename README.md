@@ -38,11 +38,9 @@ PnL, gross exposure and DV01 of every run (`*_daily.csv`).
 - how the book is sized
 - attribution by strategy, regimes, drawdowns and market exposure
 - the PCA overlay in detail
-- answers to the questions we expect on the design
-- references
 
 It reuses the backtests saved in `results/` (about two minutes). Set `RERUN = True` at the top to recompute
-everything, which takes about 30 minutes.
+everything, which takes a few minutes.
 
 ```
 python -m pytest tests
