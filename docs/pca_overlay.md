@@ -1,7 +1,7 @@
 # The PCA residual-reversion overlay
 
 How the overlay works, why it differs from Avellaneda and Lee (2010), and how we got to the final settings. The
-figures for the final book are in `team_book_end_to_end.ipynb` (sections 7, 9, 14 and questions Q1, Q2, Q4 and Q7).
+figures for the final book are in `team_book_end_to_end.ipynb` (sections 7, 9 and 14).
 The research figures quoted in the last section come from earlier versions of the code and universe, and are
 labelled as such.
 
@@ -31,7 +31,7 @@ Each day at 3:45PM, using end-of-day data through T-1:
    with no position is bought below -1.25 and sold above +1.25. A position is closed when the s-score crosses 0.
 5. **Size.** Each signal gets the same dollar amount, 2% of gross, unless 10% of the fund's median dollar volume is
    smaller.
-6. **Hedge.** The smallest position in IEF, TLT, LQD, HYG, EMB and MUB (minimum norm) that offsets the book's
+6. **Hedge.** The smallest position in IEF, TLT, LQD, HYG and EMB (minimum norm; the code's hedge list also names MUB, which fails the universe screen and is never held) that offsets the book's
    exposure to the factor and its DV01. The hedge ETFs are never traded as signals.
 
 The data starts on 2 January 2020, so the PCA and residual windows grow from 40 days (`EarlyOverlay`) until they
@@ -50,7 +50,7 @@ Inside the team book the overlay is one of six strategies with an equal share of
 | Entry | \|s\| > 1.25 | \|s\| > 1.25 | Same |
 | Exit | Long above -0.50, short below +0.75 | Both at 0 | Fewer round trips; turnover decides net PnL under per-share costs and the 3% volume cap |
 | Mean-reversion filter | Under 30 days | Under 30 days | Same |
-| Hedge | The factor eigenportfolios | Minimum-norm position in 6 liquid ETFs, factor and DV01 | Trading every eigenportfolio means trading every fund daily, which the volume cap does not allow; DV01 is the dominant risk in bond funds |
+| Hedge | The factor eigenportfolios | Minimum-norm position in 5 liquid ETFs, factor and DV01 | Trading every eigenportfolio means trading every fund daily, which the volume cap does not allow; DV01 is the dominant risk in bond funds |
 | Costs | About 5bp a side | \$0.0035 per share, 3% of daily volume | Project rules |
 
 ## 4. Why one factor
